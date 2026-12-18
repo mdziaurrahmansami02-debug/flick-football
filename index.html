@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Flick Football Tournament</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--bg:#f3f6f9;--fg:#17212b;--card:#fff;--mut:#5d6b78;--ac:#1a8cd8}
+@media (prefers-color-scheme:dark){:root{--bg:#10161c;--fg:#e8eef3;--card:#1b242d;--mut:#9aa8b5}}
+body{margin:0 auto;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,sans-serif;padding:12px;max-width:520px}
+h1{font-size:20px;margin:4px 0 10px}h2{font-size:15px;margin:0 0 8px}
+.c{background:var(--card);border-radius:12px;padding:12px;margin-bottom:12px}
+button,input{font:inherit;padding:8px 12px;border-radius:8px;border:1px solid #8aa;background:var(--card);color:var(--fg)}
+button{background:var(--ac);color:#fff;border:0;cursor:pointer}
+.m{color:var(--mut);font-size:14px}.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
+#cv{width:100%;max-height:76vh;touch-action:none;background:#62acd3;border-radius:10px;display:block;margin:auto}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:4px 2px}
+</style></head><body>
+<h1>⚽ Flick Football Tournament</h1>
+<div id="msg" class="m"></div>
+<div id="join" class="c" hidden><h2>Enter your name</h2><input id="nm" maxlength="16" placeholder="Your name"> <button id="jb">Join</button></div>
+<div id="game" class="c" hidden>
+ <div id="sb" style="font-weight:600;text-align:center"></div>
+ <div id="info" class="m" style="text-align:center;margin:4px 0 8px"></div>
+ <div id="sbar" style="text-align:center;margin-bottom:8px" hidden><button id="st">START</button> <span id="cd" class="m"></span></div>
+ <canvas id="cv" width="360" height="692"></canvas>
+</div>
+<div id="lastres" class="c m" hidden></div>
+<div id="lob" hidden>
+ <div class="c"><h2>Connected players</h2><div id="pl"></div></div>
+ <div class="c"><h2>Leaderboard (game wins)</h2><div id="lb"></div></div>
+ <div class="c"><h2>Host</h2><div id="host"></div></div>
+</div>
+<script src="shared.js"></script>
+<script>
+const {W,H,FORMS,mk,de,moving,step}=FB,Mg=26;
+const $=id=>document.getElementById(id),esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let ws,uid,name='',PL=[],M={},round=0,off=0,hostOK=false,cur=null,P=null,seen=-1,busy=false,drag=null;
+const cv=$('cv'),ctx=cv.getContext('2d'),msg=t=>$('msg').textContent=t||'';
+const tx=o=>ws&&ws.readyState==1&&ws.send(JSON.stringify(o));
+function play(P,shot,cb){const p=P[shot.i];p.vx=shot.vx;p.vy=shot.vy;busy=true;let n=0;
+ (function f(){let g=0,mv=1;for(let k=0;k<3&&!g&&mv;k++){g=step(P);n++;mv=n<1500&&moving(P)}
+  draw();if(g||!mv){busy=false;cb(g)}else requestAnimationFrame(f)})()}
+function draw(){
+ const m=M[cur];ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,cv.width,cv.height);
+ ctx.translate(0,Mg);if(m&&m.b==uid){ctx.translate(W,H);ctx.rotate(Math.PI)}
+ for(let k=0;k<10;k++){ctx.fillStyle=k%2?'#48a23f':'#4fae45';ctx.fillRect(0,k*64,W,64)}
+ ctx.fillStyle='#a9cde3';ctx.fillRect(115,-Mg+6,130,Mg-6);ctx.fillRect(115,H,130,Mg-6);
+ ctx.strokeStyle='#fff';ctx.lineWidth=4;ctx.strokeRect(2,2,W-4,H-4);
+ ctx.beginPath();ctx.moveTo(0,H/2);ctx.lineTo(W,H/2);ctx.stroke();
+ ctx.beginPath();ctx.arc(W/2,H/2,36,0,7);ctx.stroke();
+ ctx.strokeRect(60,2,240,108);ctx.strokeRect(60,H-110,240,108);
+ if(!P)return;
+ const tt=m&&m.status=='playing'?m.turn:-1;
+ P.forEach((p,i)=>{
+  ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,7);
+  ctx.fillStyle=i==10?'#fff':i<5?'#ef5b5b':'#18a8e8';ctx.fill();ctx.strokeStyle='#111';ctx.lineWidth=i==10?3:4;ctx.stroke();
+  if(i<10){ctx.fillStyle='#fff';ctx.font='24px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText('★',p.x,p.y+1);
+   if(Math.floor(i/5)==tt){ctx.setLineDash([6,5]);ctx.beginPath();ctx.arc(p.x,p.y,p.r+8,0,7);ctx.lineWidth=3;ctx.stroke();ctx.setLineDash([])}}});
+ if(drag){const p=P[drag.i];ctx.strokeStyle='#fff';ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(2*p.x-drag.x,2*p.y-drag.y);ctx.stroke()}}
+const pt=e=>{const r=cv.getBoundingClientRect(),m=M[cur];let x=(e.clientX-r.left)/r.width*W,y=(e.clientY-r.top)/r.height*(H+2*Mg)-Mg;if(m&&m.b==uid){x=W-x;y=H-y}return[x,y]};
+cv.onpointerdown=e=>{const m=M[cur];if(!m||m.status!='playing'||busy||!P)return;const me=m.a==uid?0:1;if(m.turn!=me)return;
+ const [x,y]=pt(e);for(let i=me*5;i<me*5+5;i++){if(Math.hypot(P[i].x-x,P[i].y-y)<P[i].r*1.5){drag={i,x,y};cv.setPointerCapture(e.pointerId);draw();return}}};
+cv.onpointermove=e=>{if(drag){[drag.x,drag.y]=pt(e);draw()}};
+cv.onpointerup=()=>{if(!drag)return;const p=P[drag.i];let dx=p.x-drag.x,dy=p.y-drag.y;const d=Math.sqrt(dx*dx+dy*dy),i=drag.i;drag=null;
+ if(d<12){draw();return}if(d>150){dx*=150/d;dy*=150/d}tx({t:'shot',i,vx:dx*.1,vy:dy*.1});draw()};
+function sync(){
+ let best=null;for(const id in M){const m=M[id];if((m.a==uid||m.b==uid)&&(m.status!='done'||(id==cur&&m.shot&&seen<m.shot.n))&&(!best||m.round>=M[best].round))best=id}
+ if(best!=cur){cur=best;P=null;seen=-1;busy=false;drag=null}
+ const m=cur&&M[cur];
+ if(m&&m.shot){
+  if(!P){P=de(m.pieces);seen=m.shot.n}
+  else if(m.shot.n>seen){seen=m.shot.n;if(!busy)play(P,m.shot,()=>{if(cur&&M[cur]){P=de(M[cur].pieces)}sync()});else P=de(m.pieces)}}
+ else if(m&&m.status=='ready')P=mk(m.form);
+ ui();draw()}
+function ui(){
+ $('join').hidden=!!name;$('lob').hidden=!name;
+ const m=cur&&M[cur];$('game').hidden=!m;
+ if(m){const me=m.a==uid?0:1,pl=m.status=='playing';
+  $('sb').innerHTML='<span style="color:#e04a4a">'+esc(m.an)+'</span> '+(m.score?m.score[0]+' : '+m.score[1]:'0 : 0')+' <span style="color:#1a8cd8">'+esc(m.bn)+'</span>';
+  $('info').textContent='Round '+m.round+' · formation '+FORMS[m.form][0]+' · you are '+(me?'Blue':'Red')+' (bottom) · first to 3 goals'+(pl?(m.turn==me?' · YOUR TURN: drag a disc back and release':' · opponent’s turn'):'');
+  $('sbar').hidden=m.status!='ready';$('st').hidden=!!(me?m.rb:m.ra);tick()}
+ const last=Object.values(M).filter(x=>x.status=='done'&&(x.a==uid||x.b==uid)).sort((p,q)=>q.round-p.round)[0];
+ $('lastres').hidden=!last||!!m;if(last&&!m)$('lastres').textContent='Last game (round '+last.round+'): '+(last.winner==uid?'you won 🎉':last.winner?'you lost':'no winner')+(last.forfeit?' (start timeout)':'')+'. Waiting for the next round.';
+ $('pl').innerHTML=PL.map(p=>'<div><span class="dot" style="background:'+(p.on?'#2fb344':'#999')+'"></span>'+esc(p.name)+(p.id==uid?' (you)':'')+'</div>').join('')||'<span class="m">Nobody yet</span>';
+ const S={};for(const x of Object.values(M))if(x.status=='done')[[x.a,x.an],[x.b,x.bn]].forEach(([i,n])=>{S[i]=S[i]||{n,w:0,p:0};S[i].p++;if(x.winner==i)S[i].w++});
+ const rows=Object.values(S).sort((a,b)=>b.w-a.w||a.p-b.p);
+ $('lb').innerHTML=rows.length?'<table><tr><th>#</th><th>Player</th><th>Wins</th><th>Played</th></tr>'+rows.map((r,i)=>'<tr><td>'+(i+1)+'</td><td>'+esc(r.n)+'</td><td>'+r.w+'</td><td>'+r.p+'</td></tr>').join('')+'</table>':'<span class="m">No finished games yet</span>';
+ if(!hostOK&&!document.activeElement.matches('#pw'))$('host').innerHTML='<input id="pw" type="password" placeholder="Host password"> <button id="ul">Unlock</button>';
+ if(hostOK&&!$('nr'))$('host').innerHTML='<button id="nr">Start next round</button> <button id="rs" style="background:#c0392b">Reset</button>';
+ if($('nr')){$('nr').onclick=()=>tx({t:'next'});$('rs').onclick=()=>confirm('Reset all games and the leaderboard?')&&tx({t:'reset'})}
+ if($('ul'))$('ul').onclick=()=>tx({t:'host',pw:$('pw').value})}
+function tick(){const m=cur&&M[cur];if(!m||m.status!='ready')return;
+ const left=Math.ceil((m.deadline-(Date.now()+off))/1000);$('cd').textContent=left>0?'Press START within '+left+'s or you forfeit':'Time is up'}
+setInterval(tick,500);setInterval(()=>tx({t:'ping'}),240000);
+$('st').onclick=()=>tx({t:'start'});
+function join(){tx({t:'join',id:uid,name})}
+$('jb').onclick=()=>{const v=$('nm').value.trim();if(!v)return;name=v;try{localStorage.nm=v}catch(e){}join();ui()};
+function connect(){
+ ws=new WebSocket((location.protocol=='https:'?'wss://':'ws://')+location.host);
+ ws.onopen=()=>{msg('');if(name)join()};
+ ws.onclose=()=>{msg('Reconnecting…');setTimeout(connect,2000)};
+ ws.onmessage=e=>{const d=JSON.parse(e.data);
+  if(d.t=='s'){off=d.now-Date.now();PL=d.players;M=d.M;round=d.round;sync()}
+  else if(d.t=='host'){hostOK=d.ok;if(!d.ok)msg('Wrong password.');else{msg('');$('host').innerHTML=''}ui()}
+  else if(d.t=='m')msg(d.text)}}
+try{uid=localStorage.uid||(localStorage.uid='p'+Math.random().toString(36).slice(2,10));name=localStorage.nm||''}catch(e){uid='p'+Math.random().toString(36).slice(2,10)}
+ui();draw();connect();
+</script></body></html>
