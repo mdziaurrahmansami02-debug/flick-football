@@ -12,7 +12,7 @@ button{background:var(--ac);color:#fff;border:0;cursor:pointer}
 .m{color:var(--mut);font-size:14px}.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
 #cv{width:100%;max-height:76vh;touch-action:none;background:#176d28;border-radius:12px;display:block;margin:auto;box-shadow:0 10px 28px #071b1255;}
 table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:4px 2px}
-#tournament{border:1px solid #304453}#tournamentStatus{margin:5px 0 10px;color:var(--mut)}.bracketRound{margin:12px 0}.bracketRound h3{font-size:13px;margin:0 0 7px;color:var(--mut);text-transform:uppercase;letter-spacing:.06em}.matchCard{border:1px solid #52616d55;border-radius:10px;padding:9px 10px;margin:7px 0;background:var(--card)}.matchLine{display:flex;justify-content:space-between;gap:10px;padding:3px 0}.matchWinner{font-weight:700;color:#24a148}.matchMeta{font-size:12px;color:var(--mut);margin-top:4px}.hostActions{display:flex;gap:8px;flex-wrap:wrap}.hostActions button:disabled{opacity:.5;cursor:not-allowed}
+#tournament{border:1px solid #304453}#tournamentStatus{margin:5px 0 10px;color:var(--mut)}.bracketRound{margin:12px 0}.bracketRound h3{font-size:13px;margin:0 0 7px;color:var(--mut);text-transform:uppercase;letter-spacing:.06em}.matchCard{border:1px solid #52616d55;border-radius:10px;padding:9px 10px;margin:7px 0;background:var(--card)}.matchLine{display:flex;justify-content:space-between;gap:10px;padding:3px 0}.matchWinner{font-weight:700;color:#24a148}.matchMeta{font-size:12px;color:var(--mut);margin-top:4px}.hostActions{display:flex;gap:8px;flex-wrap:wrap}.hostActions button:disabled{opacity:.5;cursor:not-allowed}#reactionButtons{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}.reactionButton{background:#243746;color:#fff;border:1px solid #526b7c;border-radius:12px;min-width:46px;padding:9px 12px;font-size:21px;line-height:1;cursor:pointer}.reactionButton:active{transform:scale(.94)}#reactionFeed{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}.reactionItem{background:#e7edf2;color:#263746;border-radius:999px;padding:5px 10px;font-size:13px}
 </style></head><body>
 <h1>⚽ Flick Football Tournament</h1>
 <div id="msg" class="m"></div>
@@ -20,7 +20,7 @@ table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:4px 2px}
 <div id="game" class="c" hidden>
  <div id="sb" style="font-weight:600;text-align:center"></div>
  <div id="info" class="m" style="text-align:center;margin:4px 0 8px"></div>
- <div id="sbar" style="text-align:center;margin-bottom:8px" hidden><button id="st">START</button> <span id="cd" class="m"></span></div>
+ <div id="sbar" style="text-align:center;margin-bottom:8px" hidden><button id="st">START</button></div>
  <canvas id="cv" width="360" height="610"></canvas>
 </div>
 <div id="tournament" class="c" hidden><h2>🏆 Knockout Tournament</h2><div id="tournamentStatus" class="m"></div><div id="bracket"></div></div>
@@ -29,6 +29,14 @@ table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:4px 2px}
  <div class="c"><h2>Connected players</h2><div id="pl"></div></div>
  <div class="c"><h2>Leaderboard (game wins)</h2><div id="lb"></div></div>
  <div class="c"><h2>Host</h2><div id="host"></div></div>
+ <div class="c" id="reactionPanel"><h2>Quick reactions</h2><div id="reactionButtons" aria-label="Six quick reactions">
+  <button class="reactionButton" type="button" data-reaction="😂" aria-label="Fun" title="Fun">😂</button>
+  <button class="reactionButton" type="button" data-reaction="😡" aria-label="Angry" title="Angry">😡</button>
+  <button class="reactionButton" type="button" data-reaction="😭" aria-label="Crying" title="Crying">😭</button>
+  <button class="reactionButton" type="button" data-reaction="😏" aria-label="Mockery" title="Mockery">😏</button>
+  <button class="reactionButton" type="button" data-reaction="😮" aria-label="Surprised" title="Surprised">😮</button>
+  <button class="reactionButton" type="button" data-reaction="❤️" aria-label="Respect" title="Respect">❤️</button>
+ </div><div class="m">Send a reaction to everyone in the tournament.</div><div id="reactionFeed" aria-live="polite"></div></div>
 </div>
 <script src="shared.js"></script>
 <script>
@@ -275,8 +283,9 @@ function ui(){
   const me=m.a===uid?0:1,pl=m.status==='playing';
   $('sb').innerHTML='<span style="color:#e04a4a">'+esc(m.an)+'</span> '+(m.score?m.score[0]+' : '+m.score[1]:'0 : 0')+' <span style="color:#1a8cd8">'+esc(m.bn)+'</span>';
   const turnText=m.resolving?' · BALL IN PLAY':(m.turn===me?' · YOUR TURN: drag a disc back and release':' · opponent’s turn');
-  $('info').textContent='Round '+m.round+' · formation '+FORMS[m.form][0]+' · you are '+(me?'Blue':'Red')+' (bottom) · first to 3 goals'+(pl?turnText:'');
-  $('sbar').hidden=m.status!=='ready';$('st').hidden=!!(me?m.rb:m.ra);tick();
+  const readyText=m.status==='ready'?' · waiting for both players to press START':'';
+  $('info').textContent='Round '+m.round+' · formation '+FORMS[m.form][0]+' · you are '+(me?'Blue':'Red')+' (bottom) · first to 3 goals'+(pl?turnText:readyText);
+  $('sbar').hidden=m.status!=='ready';$('st').hidden=!!(me?m.rb:m.ra);
  }
  const last=Object.values(M).filter(x=>x.status==='done'&&!x.bye&&(x.a===uid||x.b===uid)).sort((p,q)=>q.round-p.round)[0];
  $('lastres').hidden=!last||!!m;
@@ -308,10 +317,23 @@ function ui(){
  }
  if($('ul'))$('ul').onclick=()=>tx({t:'host',pw:$('pw').value});
 }
-function tick(){const m=cur&&M[cur];if(!m||m.status!='ready')return;
- const left=Math.ceil((m.deadline-(Date.now()+off))/1000);$('cd').textContent=left>0?'Press START within '+left+'s or you forfeit':'Time is up'}
-setInterval(tick,500);setInterval(()=>tx({t:'ping'}),240000);
+setInterval(()=>tx({t:'ping'}),240000);
 $('st').onclick=()=>tx({t:'start'});
+function showReaction(data){
+ if(!['😂','😡','😭','😏','😮','❤️'].includes(data.emoji))return;
+ const feed=$('reactionFeed');
+ const item=document.createElement('span');
+ item.className='reactionItem';
+ item.textContent=(data.name||'Player')+' '+data.emoji;
+ feed.prepend(item);
+ while(feed.children.length>8)feed.removeChild(feed.lastElementChild);
+}
+document.querySelectorAll('.reactionButton').forEach(button=>{
+ button.addEventListener('click',()=>{
+  if(!ws||ws.readyState!==1){msg('Not connected. Please wait for reconnection.');return}
+  tx({t:'reaction',emoji:button.dataset.reaction});
+ });
+});
 function join(){tx({t:'join',id:uid,name})}
 $('jb').onclick=()=>{const v=$('nm').value.trim();if(!v)return;name=v;try{localStorage.nm=v}catch(e){}join();ui()};
 function connect(){
@@ -321,7 +343,8 @@ function connect(){
  ws.onmessage=e=>{const d=JSON.parse(e.data);
   if(d.t=='s'){off=d.now-Date.now();PL=d.players;M=d.M;T=d.T||null;round=d.round;sync()}
   else if(d.t=='host'){hostOK=d.ok;if(!d.ok)msg('Wrong password.');else{msg('');$('host').innerHTML=''}ui()}
-  else if(d.t=='m')msg(d.text)}}
+  else if(d.t==='m')msg(d.text);
+  else if(d.t==='reaction')showReaction(d)}}
 try{uid=localStorage.uid||(localStorage.uid='p'+Math.random().toString(36).slice(2,10));name=localStorage.nm||''}catch(e){uid='p'+Math.random().toString(36).slice(2,10)}
 ui();connect();requestAnimationFrame(frame);
 </script></body></html>

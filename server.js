@@ -6,7 +6,6 @@ const { FB } = require('./public/shared.js');
 
 const PW = process.env.HOST_PASSWORD || 'changeme';
 const PORT = process.env.PORT || 3000;
-const READY_MS = 30000;
 const SERVER_BATCH_MS = 1000 / 60;
 const MAX_TICKS = 1500;
 
@@ -38,7 +37,6 @@ let players = {};
 let M = {};
 let T = null;
 let matchSerial = 0;
-const readyTimers = new Map();
 
 const connected = p => !!(p && p.ws && p.ws.readyState === 1);
 const send = (ws, data) => ws.readyState === 1 && ws.send(JSON.stringify(data));
@@ -76,12 +74,6 @@ function playerName(id) {
   return registered ? registered.name : (players[id] ? players[id].name : 'Player');
 }
 
-function clearReadyTimer(match) {
-  const timer = readyTimers.get(match.id);
-  if (timer) clearTimeout(timer);
-  readyTimers.delete(match.id);
-}
-
 function nextPowerOfTwo(value) {
   let size = 1;
   while (size < value) size *= 2;
@@ -102,7 +94,6 @@ function makeMatch(roundNumber, matchNumber, a, b) {
     ra: false,
     rb: false,
     status: 'ready',
-    deadline: Date.now() + READY_MS,
     turns: 0,
     score: [0, 0],
     pieces: null,
@@ -111,17 +102,6 @@ function makeMatch(roundNumber, matchNumber, a, b) {
   };
 
   M[id] = match;
-
-  if (a && b) {
-    const timer = setTimeout(() => {
-      if (match.status !== 'ready') return;
-      const winner = match.ra && !match.rb ? match.a :
-        match.rb && !match.ra ? match.b : null;
-      finishMatch(match, winner, true);
-      broadcast();
-    }, READY_MS + 50);
-    readyTimers.set(id, timer);
-  }
 
   return match;
 }
@@ -163,7 +143,6 @@ function createRound(entrants, roundNumber, openingRound) {
     bye.status = 'done';
     bye.winner = playerId;
     bye.bye = true;
-    bye.deadline = null;
     roundMatchIds.push(bye.id);
   }
 
@@ -179,7 +158,6 @@ function createRound(entrants, roundNumber, openingRound) {
     bye.status = 'done';
     bye.winner = bye.a;
     bye.bye = true;
-    bye.deadline = null;
     roundMatchIds.push(bye.id);
   }
 
@@ -194,7 +172,6 @@ function createRound(entrants, roundNumber, openingRound) {
 function finishMatch(match, winnerId, forfeit) {
   if (!match || match.status === 'done') return;
 
-  clearReadyTimer(match);
   match.status = 'done';
   match.winner = winnerId || null;
   match.resolving = false;
@@ -205,7 +182,6 @@ function finishMatch(match, winnerId, forfeit) {
 
 function beginMatch(match) {
   if (!match || match.status !== 'ready') return;
-  clearReadyTimer(match);
   match.status = 'playing';
   match.turn = 0;
   match.turns = 0;
@@ -320,10 +296,7 @@ function shot(playerId, data) {
     match.resolving = false;
 
     const lead = score[0] - score[1];
-    const hasWinner =
-      score[0] >= 3 ||
-      score[1] >= 3 ||
-      (match.turns >= 14 && lead !== 0);
+    const hasWinner = score[0] >= 3 || score[1] >= 3;
 
     if (hasWinner) {
       finishMatch(match, lead > 0 ? match.a : match.b, false);
@@ -337,8 +310,7 @@ function shot(playerId, data) {
 
 function resetTournament() {
   for (const match of Object.values(M)) {
-    clearReadyTimer(match);
-    if (match.status !== 'done') match.status = 'cancelled';
+      if (match.status !== 'done') match.status = 'cancelled';
     match.resolving = false;
   }
   M = {};
@@ -372,6 +344,24 @@ wss.on('connection', ws => {
 
     if (data.t === 'ping') return;
     if (!ws.id) return;
+
+    if (data.t === 'reaction') {
+      const allowed = ['😂', '😡', '😭', '😏', '😮', '❤️'];
+      if (typeof data.emoji !== 'string' || !allowed.includes(data.emoji)) return;
+      const player = players[ws.id];
+      if (!player) return;
+      const event = JSON.stringify({
+        t: 'reaction',
+        id: ws.id,
+        name: player.name,
+        emoji: data.emoji,
+        now: Date.now()
+      });
+      wss.clients.forEach(client => {
+        if (client.readyState === 1) client.send(event);
+      });
+      return;
+    }
 
     if (data.t === 'host') {
       ws.host = data.pw === PW;
