@@ -94,7 +94,7 @@ function makeMatch(roundNumber, matchNumber, a, b) {
     id,
     tournamentId: T.id,
     round: roundNumber,
-    form: (roundNumber + matchNumber - 2) % FB.FORMS.length,
+    form: (roundNumber + matchNumber - 1) % FB.FORMS.length,
     a,
     b,
     an: playerName(a),
@@ -106,7 +106,7 @@ function makeMatch(roundNumber, matchNumber, a, b) {
     turns: 0,
     score: [0, 0],
     pieces: null,
-    shot: { n: 0 },
+    shot: null,
     resolving: false
   };
 
