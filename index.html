@@ -12,6 +12,7 @@ button{background:var(--ac);color:#fff;border:0;cursor:pointer}
 .m{color:var(--mut);font-size:14px}.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
 #cv{width:100%;max-height:76vh;touch-action:none;background:#176d28;border-radius:12px;display:block;margin:auto;box-shadow:0 10px 28px #071b1255;}
 table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:4px 2px}
+#tournament{border:1px solid #304453}#tournamentStatus{margin:5px 0 10px;color:var(--mut)}.bracketRound{margin:12px 0}.bracketRound h3{font-size:13px;margin:0 0 7px;color:var(--mut);text-transform:uppercase;letter-spacing:.06em}.matchCard{border:1px solid #52616d55;border-radius:10px;padding:9px 10px;margin:7px 0;background:var(--card)}.matchLine{display:flex;justify-content:space-between;gap:10px;padding:3px 0}.matchWinner{font-weight:700;color:#24a148}.matchMeta{font-size:12px;color:var(--mut);margin-top:4px}.hostActions{display:flex;gap:8px;flex-wrap:wrap}.hostActions button:disabled{opacity:.5;cursor:not-allowed}
 </style></head><body>
 <h1>⚽ Flick Football Tournament</h1>
 <div id="msg" class="m"></div>
@@ -22,6 +23,7 @@ table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:4px 2px}
  <div id="sbar" style="text-align:center;margin-bottom:8px" hidden><button id="st">START</button> <span id="cd" class="m"></span></div>
  <canvas id="cv" width="360" height="610"></canvas>
 </div>
+<div id="tournament" class="c" hidden><h2>🏆 Knockout Tournament</h2><div id="tournamentStatus" class="m"></div><div id="bracket"></div></div>
 <div id="lastres" class="c m" hidden></div>
 <div id="lob" hidden>
  <div class="c"><h2>Connected players</h2><div id="pl"></div></div>
@@ -33,7 +35,7 @@ table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:4px 2px}
 const {W,H,FORMS,mk,de,moving,step}=FB;
 const CW=360,CH=610,K=.4,SX=.96,YB=548,YT=84,CC=(YB-YT)/(1-1/(1+K)),YH=YB-CC,GD=30;
 const $=id=>document.getElementById(id),esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let ws,uid,name='',PL=[],M={},round=0,off=0,hostOK=false,cur=null,P=null,V=null,seen=-1,busy=false,drag=null,anim=null,glideA=null,goalUntil=0,fl=false,last=0;
+let ws,uid,name='',PL=[],M={},T=null,round=0,off=0,hostOK=false,cur=null,P=null,V=null,seen=-1,busy=false,drag=null,anim=null,glideA=null,goalUntil=0,fl=false,last=0;
 const cv=$('cv'),ctx=cv.getContext('2d'),msg=t=>$('msg').textContent=t||'';
 const dpr=Math.min(window.devicePixelRatio||1,2);cv.width=CW*dpr;cv.height=CH*dpr;
 const tx=o=>ws&&ws.readyState==1&&ws.send(JSON.stringify(o));
@@ -86,7 +88,7 @@ function frame(ts){
  if(anim){const a=anim;a.acc+=dt*.18;let g=0,done=false;
   while(a.acc>=1&&!done){a.prev=a.Q.map(q=>[q.x,q.y]);g=step(a.Q);a.n++;a.acc-=1;done=!!g||!(a.n<1500&&moving(a.Q))}
   const al=done?1:a.acc;V=a.Q.map((q,i)=>({x:a.prev[i][0]+(q.x-a.prev[i][0])*al,y:a.prev[i][1]+(q.y-a.prev[i][1])*al}));
-  if(done){anim=null;busy=false;a.cb(g)}}
+  if(done){anim=null;busy=false;a.cb(g,a.Q)}}
  else if(glideA){const G=glideA,k=Math.min(1,(performance.now()-G.t0)/G.ms),e=k*k*(3-2*k);
   V=G.from.map((f,i)=>({x:f.x+(G.to[i].x-f.x)*e,y:f.y+(G.to[i].y-f.y)*e}));
   if(k>=1){glideA=null;busy=false;G.done()}}
@@ -153,7 +155,7 @@ function render(ts){
  if(left>0){const s=1+.25*Math.sin(Math.min(1,left/1600)*3.14);ctx.save();ctx.translate(CW/2,CH/2);ctx.scale(s,s);ctx.font='bold 60px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.lineWidth=7;ctx.strokeStyle='#17212b';ctx.strokeText('GOAL!',0,0);ctx.fillStyle='#ffd23f';ctx.fillText('GOAL!',0,0);ctx.restore()}}
 /* ---------- input ---------- */
 const pt=e=>{const r=cv.getBoundingClientRect(),m=M[cur];fl=!!(m&&m.b==uid);return unproj((e.clientX-r.left)/r.width*CW,(e.clientY-r.top)/r.height*CH)};
-cv.onpointerdown=e=>{const m=M[cur];if(!m||m.status!='playing'||busy||!P)return;const me=m.a==uid?0:1;if(m.turn!=me)return;
+cv.onpointerdown=e=>{const m=M[cur];if(!m||m.status!='playing'||m.resolving||busy||!P)return;const me=m.a==uid?0:1;if(m.turn!=me)return;
  const[x,y]=pt(e);for(let i=me*5;i<me*5+5;i++){if(Math.hypot(P[i].x-x,P[i].y-y)<P[i].r*1.7){drag={i,x,y};cv.setPointerCapture(e.pointerId);return}}};
 cv.onpointermove=e=>{if(drag)[drag.x,drag.y]=pt(e)};
 cv.onpointerup=()=>{
@@ -161,43 +163,151 @@ cv.onpointerup=()=>{
  const p=P[drag.i],dx=p.x-drag.x,dy=p.y-drag.y;
  const d=Math.hypot(dx,dy),i=drag.i;drag=null;
  if(d<8)return;
+ const m=M[cur];
+ if(!m||m.status!=='playing'||m.resolving||busy)return;
+ if(!ws||ws.readyState!==1){msg('Connection lost. Reconnecting…');return}
  const pull=Math.min(1,d/150);
  const speed=15*Math.pow(pull,1.08);
  const scale=speed/d;
- tx({t:'shot',i,vx:dx*scale,vy:dy*scale});
+ const shotData={i,vx:dx*scale,vy:dy*scale};
+ // Predict locally before the server round-trip, then reconcile with the
+ // authoritative final positions when the server finishes the same physics.
+ seen=(m.shot&&m.shot.n||0)+1;
+ play(P,shotData,afterShot);
+ tx({t:'shot',...shotData});
 };
 cv.onpointercancel=()=>{drag=null};
 /* ---------- state sync ---------- */
-function afterShot(g){
- const m=M[cur];if(!m||!m.pieces){sync();return}const T=de(m.pieces);
- if(g){goalUntil=performance.now()+1600;glide(T,450,()=>{if(cur&&M[cur]&&M[cur].pieces)P=de(M[cur].pieces);sync()})}
- else{P=T;sync()}}
+function afterShot(goal,finalPieces){
+ const m=M[cur];
+ if(goal){
+  goalUntil=performance.now()+1600;
+  const reset=mk(m?m.form:0);
+  glide(reset,450,()=>{
+   const latest=cur&&M[cur];
+   P=latest&&!latest.resolving&&latest.pieces?de(latest.pieces):reset;
+   sync();
+  });
+ }else{
+  P=finalPieces||P;
+  sync();
+ }
+}
 function sync(){
- let best=null;for(const id in M){const m=M[id];if((m.a==uid||m.b==uid)&&(m.status!='done'||(id==cur&&((m.shot&&seen<m.shot.n)||busy)))&&(!best||m.round>=M[best].round))best=id}
- if(best!=cur){cur=best;P=null;seen=-1;busy=false;drag=null;anim=null;glideA=null}
+ let best=null;
+ for(const id in M){
+  const match=M[id];
+  if((match.a===uid||match.b===uid)&&
+     (match.status!=='done'||(id===cur&&((match.shot&&seen<match.shot.n)||busy)))&&
+     (!best||match.round>=M[best].round))best=id;
+ }
+ if(best!==cur){cur=best;P=null;seen=-1;busy=false;drag=null;anim=null;glideA=null}
  const m=cur&&M[cur];
  if(m&&m.shot){
-  if(!P){P=de(m.pieces);seen=m.shot.n}
-  else if(m.shot.n>seen){seen=m.shot.n;if(!busy)play(P,m.shot,afterShot);else P=de(m.pieces)}}
- else if(m&&m.status=='ready'){P=mk(m.form);seen=0}
- ui()}
+  if(!P){
+   if(m.resolving&&m.shot.startPieces){
+    P=de(m.shot.startPieces);
+    seen=m.shot.n-1;
+   }else{
+    P=de(m.pieces);
+    seen=m.shot.n;
+   }
+  }
+  if(m.shot.n>seen&&!busy){
+   seen=m.shot.n;
+   play(P,m.shot,afterShot);
+  }else if(!m.resolving&&!busy&&m.pieces){
+   P=de(m.pieces);
+  }
+ }else if(m&&m.status==='ready'){
+  P=mk(m.form);
+  seen=0;
+ }
+ ui();
+}
+function roundTitle(index,total){
+ const remaining=total-index;
+ if(remaining===1)return 'Final';
+ if(remaining===2)return 'Semi-final';
+ if(remaining===3)return 'Quarter-final';
+ return 'Round '+(index+1);
+}
+function renderTournament(){
+ const panel=$('tournament');
+ panel.hidden=!name;
+ if(!name)return;
+ const connectedCount=PL.filter(p=>p.on).length;
+ if(!T){
+  $('tournamentStatus').textContent='Tournament not started · '+connectedCount+' player'+(connectedCount===1?'':'s')+' connected. The host can start a knockout tournament when at least 2 players have joined.';
+  $('bracket').innerHTML='';
+  return;
+ }
+ const allIds=(T.rounds||[]).flat();
+ const allMatches=allIds.map(id=>M[id]).filter(Boolean);
+ const completed=allMatches.filter(m=>m.status==='done'&&!m.bye).length;
+ const playable=allMatches.filter(m=>!m.bye).length;
+ const champion=T.champion&&T.players.find(p=>p.id===T.champion);
+ $('tournamentStatus').textContent=T.status==='complete'
+  ? (champion?'🏆 Champion: '+champion.name:'Tournament complete · no champion')+' · '+T.players.length+' entrants'
+  : 'Round '+T.round+' · '+completed+'/'+playable+' matches completed · '+T.players.length+' entrants';
+ $('bracket').innerHTML=(T.rounds||[]).map((ids,index)=>{
+  const cards=ids.map(id=>{
+   const m=M[id];if(!m)return '';
+   const aWinner=m.winner&&m.winner===m.a;
+   const bWinner=m.winner&&m.winner===m.b;
+   const result=m.bye?'BYE · advances automatically':
+    m.status==='done'?(m.winner?'Winner: '+(aWinner?m.an:m.bn):'No winner · both forfeited'):
+    m.resolving?'Ball in play':
+    m.status==='playing'?'In progress · '+(m.score?m.score[0]+'–'+m.score[1]:'0–0'):
+    'Waiting for both players to press START';
+   return '<div class="matchCard">'+
+    '<div class="matchLine"><span class="'+(aWinner?'matchWinner':'')+'">'+esc(m.an)+'</span><span>'+(m.score?m.score[0]:'')+'</span></div>'+
+    '<div class="matchLine"><span class="'+(bWinner?'matchWinner':'')+'">'+esc(m.bn)+'</span><span>'+(m.score?m.score[1]:'')+'</span></div>'+
+    '<div class="matchMeta">'+esc(result)+'</div></div>';
+  }).join('');
+  return '<section class="bracketRound"><h3>'+roundTitle(index,T.rounds.length)+'</h3>'+cards+'</section>';
+ }).join('');
+}
 function ui(){
  $('join').hidden=!!name;$('lob').hidden=!name;
  const m=cur&&M[cur];$('game').hidden=!m;
- if(m){const me=m.a==uid?0:1,pl=m.status=='playing';
+ if(m){
+  const me=m.a===uid?0:1,pl=m.status==='playing';
   $('sb').innerHTML='<span style="color:#e04a4a">'+esc(m.an)+'</span> '+(m.score?m.score[0]+' : '+m.score[1]:'0 : 0')+' <span style="color:#1a8cd8">'+esc(m.bn)+'</span>';
-  $('info').textContent='Round '+m.round+' · formation '+FORMS[m.form][0]+' · you are '+(me?'Blue':'Red')+' (bottom) · first to 3 goals'+(pl?(m.turn==me?' · YOUR TURN: drag a disc back and release':' · opponent’s turn'):'');
-  $('sbar').hidden=m.status!='ready';$('st').hidden=!!(me?m.rb:m.ra);tick()}
- const last=Object.values(M).filter(x=>x.status=='done'&&(x.a==uid||x.b==uid)).sort((p,q)=>q.round-p.round)[0];
- $('lastres').hidden=!last||!!m;if(last&&!m)$('lastres').textContent='Last game (round '+last.round+'): '+(last.winner==uid?'you won 🎉':last.winner?'you lost':'no winner')+(last.forfeit?' (start timeout)':'')+'. Waiting for the next round.';
- $('pl').innerHTML=PL.map(p=>'<div><span class="dot" style="background:'+(p.on?'#2fb344':'#999')+'"></span>'+esc(p.name)+(p.id==uid?' (you)':'')+'</div>').join('')||'<span class="m">Nobody yet</span>';
- const S={};for(const x of Object.values(M))if(x.status=='done')[[x.a,x.an],[x.b,x.bn]].forEach(([i,n])=>{S[i]=S[i]||{n,w:0,p:0};S[i].p++;if(x.winner==i)S[i].w++});
+  const turnText=m.resolving?' · BALL IN PLAY':(m.turn===me?' · YOUR TURN: drag a disc back and release':' · opponent’s turn');
+  $('info').textContent='Round '+m.round+' · formation '+FORMS[m.form][0]+' · you are '+(me?'Blue':'Red')+' (bottom) · first to 3 goals'+(pl?turnText:'');
+  $('sbar').hidden=m.status!=='ready';$('st').hidden=!!(me?m.rb:m.ra);tick();
+ }
+ const last=Object.values(M).filter(x=>x.status==='done'&&!x.bye&&(x.a===uid||x.b===uid)).sort((p,q)=>q.round-p.round)[0];
+ $('lastres').hidden=!last||!!m;
+ if(last&&!m)$('lastres').textContent='Last game (round '+last.round+'): '+(last.winner===uid?'you won 🎉':last.winner?'you lost':'no winner')+(last.forfeit?' (start timeout)':'')+'. Waiting for the next match.';
+ $('pl').innerHTML=PL.map(p=>'<div><span class="dot" style="background:'+(p.on?'#2fb344':'#999')+'"></span>'+esc(p.name)+(p.id===uid?' (you)':'')+'</div>').join('')||'<span class="m">Nobody yet</span>';
+ const S={};
+ for(const match of Object.values(M)){
+  if(match.status==='done'&&!match.bye){
+   [[match.a,match.an],[match.b,match.bn]].forEach(([id,player])=>{
+    if(!id)return;
+    S[id]=S[id]||{n:player,w:0,p:0};
+    S[id].p++;
+    if(match.winner===id)S[id].w++;
+   });
+  }
+ }
  const rows=Object.values(S).sort((a,b)=>b.w-a.w||a.p-b.p);
  $('lb').innerHTML=rows.length?'<table><tr><th>#</th><th>Player</th><th>Wins</th><th>Played</th></tr>'+rows.map((r,i)=>'<tr><td>'+(i+1)+'</td><td>'+esc(r.n)+'</td><td>'+r.w+'</td><td>'+r.p+'</td></tr>').join('')+'</table>':'<span class="m">No finished games yet</span>';
- if(!hostOK&&!document.activeElement.matches('#pw'))$('host').innerHTML='<input id="pw" type="password" placeholder="Host password"> <button id="ul">Unlock</button>';
- if(hostOK&&!$('nr'))$('host').innerHTML='<button id="nr">Start next round</button> <button id="rs" style="background:#c0392b">Reset</button>';
- if($('nr')){$('nr').onclick=()=>tx({t:'next'});$('rs').onclick=()=>confirm('Reset all games and the leaderboard?')&&tx({t:'reset'})}
- if($('ul'))$('ul').onclick=()=>tx({t:'host',pw:$('pw').value})}
+ renderTournament();
+ if(!hostOK&&!document.activeElement.matches('#pw')){
+  $('host').innerHTML='<input id="pw" type="password" placeholder="Host password"> <button id="ul">Unlock</button>';
+ }
+ if(hostOK){
+  const inProgress=T&&T.status==='playing';
+  const enoughPlayers=PL.filter(p=>p.on).length>=2;
+  $('host').innerHTML='<div class="hostActions"><button id="startT" '+(inProgress||!enoughPlayers?'disabled':'')+'>'+(inProgress?'Tournament in progress':T&&T.status==='complete'?'Start new tournament':'Start tournament')+'</button><button id="rs" style="background:#c0392b">Reset tournament</button></div>';
+  $('startT').onclick=()=>tx({t:'tournamentStart'});
+  $('rs').onclick=()=>confirm('Reset the tournament and clear its match history?')&&tx({t:'reset'});
+ }
+ if($('ul'))$('ul').onclick=()=>tx({t:'host',pw:$('pw').value});
+}
 function tick(){const m=cur&&M[cur];if(!m||m.status!='ready')return;
  const left=Math.ceil((m.deadline-(Date.now()+off))/1000);$('cd').textContent=left>0?'Press START within '+left+'s or you forfeit':'Time is up'}
 setInterval(tick,500);setInterval(()=>tx({t:'ping'}),240000);
@@ -209,7 +319,7 @@ function connect(){
  ws.onopen=()=>{msg('');if(name)join()};
  ws.onclose=()=>{msg('Reconnecting…');setTimeout(connect,2000)};
  ws.onmessage=e=>{const d=JSON.parse(e.data);
-  if(d.t=='s'){off=d.now-Date.now();PL=d.players;M=d.M;round=d.round;sync()}
+  if(d.t=='s'){off=d.now-Date.now();PL=d.players;M=d.M;T=d.T||null;round=d.round;sync()}
   else if(d.t=='host'){hostOK=d.ok;if(!d.ok)msg('Wrong password.');else{msg('');$('host').innerHTML=''}ui()}
   else if(d.t=='m')msg(d.text)}}
 try{uid=localStorage.uid||(localStorage.uid='p'+Math.random().toString(36).slice(2,10));name=localStorage.nm||''}catch(e){uid='p'+Math.random().toString(36).slice(2,10)}
