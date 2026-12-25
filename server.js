@@ -348,17 +348,32 @@ wss.on('connection', ws => {
     if (data.t === 'reaction') {
       const allowed = ['😂', '😡', '😭', '😏', '😮', '❤️'];
       if (typeof data.emoji !== 'string' || !allowed.includes(data.emoji)) return;
+
+      // Reactions are an in-match feature: reject them in the lobby or
+      // while a player is waiting for the next round.
+      const match = activeMatch(ws.id);
+      if (!match || match.status !== 'playing') return;
+
       const player = players[ws.id];
       if (!player) return;
+
       const event = JSON.stringify({
         t: 'reaction',
         id: ws.id,
         name: player.name,
         emoji: data.emoji,
+        matchId: match.id,
         now: Date.now()
       });
+
+      // Only the two players in this match receive the floating reaction.
       wss.clients.forEach(client => {
-        if (client.readyState === 1) client.send(event);
+        if (
+          client.readyState === 1 &&
+          (client.id === match.a || client.id === match.b)
+        ) {
+          client.send(event);
+        }
       });
       return;
     }
