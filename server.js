@@ -296,10 +296,7 @@ function shot(playerId, data) {
     match.resolving = false;
 
     const lead = score[0] - score[1];
-    const hasWinner =
-      score[0] >= 3 ||
-      score[1] >= 3 ||
-      false;
+    const hasWinner = score[0] >= 3 || score[1] >= 3;
 
     if (hasWinner) {
       finishMatch(match, lead > 0 ? match.a : match.b, false);
