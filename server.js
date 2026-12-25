@@ -1,48 +1,409 @@
-const http=require('http'),fs=require('fs'),path=require('path'),{WebSocketServer}=require('ws'),{FB}=require('./public/shared.js');
-const PW=process.env.HOST_PASSWORD||'changeme',PORT=process.env.PORT||3000;
-if(PW==='changeme')console.log('WARNING: set the HOST_PASSWORD environment variable. Using default "changeme".');
-const types={'.html':'text/html','.js':'text/javascript'};
-const srv=http.createServer((q,r)=>{const u=q.url.split('?')[0],f=u=='/'?'index.html':path.basename(u),p=path.join(__dirname,'public',f);
- fs.readFile(p,(e,d)=>{if(e){r.writeHead(404);return r.end('Not found')}r.writeHead(200,{'Content-Type':(types[path.extname(p)]||'text/plain')+'; charset=utf-8'});r.end(d)})});
-const wss=new WebSocketServer({server:srv});
-let players={},M={},round=0;
-const on=p=>!!(p.ws&&p.ws.readyState==1);
-const send=(ws,o)=>ws.readyState==1&&ws.send(JSON.stringify(o));
-const bc=()=>{const s=JSON.stringify({t:'s',now:Date.now(),round,M,players:Object.entries(players).map(([id,p])=>({id,name:p.name,on:on(p)}))});wss.clients.forEach(c=>c.readyState==1&&c.send(s))};
-const active=id=>Object.values(M).filter(m=>m.status!='done'&&(m.a==id||m.b==id))[0];
-const finish=(m,w,forfeit)=>{m.status='done';m.winner=w;if(forfeit)m.forfeit=true};
-function begin(m){m.status='playing';m.turn=0;m.turns=0;m.score=[0,0];m.pieces=FB.ser(FB.mk(m.form));m.shot={n:0}}
-function shot(id,d){const m=active(id);if(!m||m.status!='playing')return;const me=m.a==id?0:1;if(m.turn!=me)return;
- const i=d.i|0;if(i<me*5||i>=me*5+5)return;let vx=+d.vx,vy=+d.vy;if(!isFinite(vx)||!isFinite(vy))return;
- const s=Math.sqrt(vx*vx+vy*vy);if(s>15){vx*=15/s;vy*=15/s}
- let P=FB.de(m.pieces);P[i].vx=vx;P[i].vy=vy;let g=0,n=0;
- do{g=FB.step(P);n++}while(!g&&n<1500&&FB.moving(P));
- const sc=[...m.score];let turn=1-m.turn;
- if(g){sc[g-1]++;turn=g==1?1:0;P=FB.mk(m.form)}
- m.shot={n:m.shot.n+1,i,vx,vy};m.score=sc;m.turn=turn;m.turns++;m.pieces=FB.ser(P);
- const lead=sc[0]-sc[1];
- if(sc[0]>=3||sc[1]>=3||(m.turns>=14&&lead))finish(m,lead>0?m.a:m.b)}
-function nextRound(ws){
- if(Object.values(M).some(m=>m.status!='done'))return send(ws,{t:'m',text:'The current round is still being played.'});
- const ids=Object.keys(players).filter(i=>on(players[i])).sort(()=>Math.random()-.5);
- if(ids.length<2)return send(ws,{t:'m',text:'Need at least 2 connected players.'});
- round++;const f=(round-1)%FB.FORMS.length;
- for(let k=0;k+1<ids.length;k+=2){const a=ids[k],b=ids[k+1],id='r'+round+'-'+k/2;
-  const m=M[id]={round,form:f,a,b,an:players[a].name,bn:players[b].name,ra:false,rb:false,status:'ready',deadline:Date.now()+10000};
-  setTimeout(()=>{if(m.status=='ready'&&!(m.ra&&m.rb)){finish(m,m.ra?m.a:m.rb?m.b:null,true);bc()}},10100)}}
-wss.on('connection',ws=>{
- ws.on('message',raw=>{let d;try{d=JSON.parse(raw)}catch(e){return}
-  if(d.t=='join'&&typeof d.id=='string'&&typeof d.name=='string'){
-   ws.id=d.id.replace(/[^\w-]/g,'').slice(0,24);if(!ws.id)return;
-   const old=players[ws.id];if(old&&old.ws&&old.ws!==ws){try{old.ws.close()}catch(e){}}
-   players[ws.id]={name:d.name.trim().slice(0,16)||'Player',ws};return bc()}
-  if(d.t=='ping')return;
-  if(!ws.id)return;
-  if(d.t=='host'){ws.host=d.pw===PW;return send(ws,{t:'host',ok:ws.host})}
-  if(d.t=='start'){const m=active(ws.id);if(m&&m.status=='ready'){m[m.a==ws.id?'ra':'rb']=true;if(m.ra&&m.rb)begin(m)}}
-  else if(d.t=='shot')shot(ws.id,d);
-  else if(ws.host&&d.t=='next')nextRound(ws);
-  else if(ws.host&&d.t=='reset'){M={};round=0}
-  bc()});
- ws.on('close',()=>{const p=players[ws.id];if(p&&p.ws===ws){p.ws=null;bc()}})});
-srv.listen(PORT,()=>console.log('Football server on port '+PORT));
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const { WebSocketServer } = require('ws');
+const { FB } = require('./public/shared.js');
+
+const PW = process.env.HOST_PASSWORD || 'changeme';
+const PORT = process.env.PORT || 3000;
+const READY_MS = 30000;
+const SERVER_BATCH_MS = 1000 / 60;
+const MAX_TICKS = 1500;
+
+if (PW === 'changeme') {
+  console.log('WARNING: set the HOST_PASSWORD environment variable. Using default "changeme".');
+}
+
+const types = { '.html': 'text/html', '.js': 'text/javascript' };
+const srv = http.createServer((req, res) => {
+  const url = req.url.split('?')[0];
+  const file = url === '/' ? 'index.html' : path.basename(url);
+  const filePath = path.join(__dirname, 'public', file);
+
+  fs.readFile(filePath, (err, data) => {
+    if (err) {
+      res.writeHead(404);
+      return res.end('Not found');
+    }
+    res.writeHead(200, {
+      'Content-Type': (types[path.extname(filePath)] || 'text/plain') + '; charset=utf-8',
+      'Cache-Control': 'no-store'
+    });
+    res.end(data);
+  });
+});
+
+const wss = new WebSocketServer({ server: srv });
+let players = {};
+let M = {};
+let T = null;
+let matchSerial = 0;
+const readyTimers = new Map();
+
+const connected = p => !!(p && p.ws && p.ws.readyState === 1);
+const send = (ws, data) => ws.readyState === 1 && ws.send(JSON.stringify(data));
+
+function broadcast() {
+  const state = JSON.stringify({
+    t: 's',
+    now: Date.now(),
+    round: T ? T.round : 0,
+    M,
+    T,
+    players: Object.entries(players).map(([id, p]) => ({
+      id,
+      name: p.name,
+      on: connected(p)
+    }))
+  });
+  wss.clients.forEach(client => {
+    if (client.readyState === 1) client.send(state);
+  });
+}
+
+function activeMatch(playerId) {
+  return Object.values(M).find(match =>
+    T &&
+    match.tournamentId === T.id &&
+    match.status !== 'done' &&
+    (match.a === playerId || match.b === playerId)
+  );
+}
+
+function playerName(id) {
+  if (!id) return 'BYE';
+  const registered = T && T.players.find(player => player.id === id);
+  return registered ? registered.name : (players[id] ? players[id].name : 'Player');
+}
+
+function clearReadyTimer(match) {
+  const timer = readyTimers.get(match.id);
+  if (timer) clearTimeout(timer);
+  readyTimers.delete(match.id);
+}
+
+function nextPowerOfTwo(value) {
+  let size = 1;
+  while (size < value) size *= 2;
+  return size;
+}
+
+function makeMatch(roundNumber, matchNumber, a, b) {
+  const id = 't' + T.id + '-r' + roundNumber + '-m' + (++matchSerial);
+  const match = {
+    id,
+    tournamentId: T.id,
+    round: roundNumber,
+    form: (roundNumber + matchNumber - 1) % FB.FORMS.length,
+    a,
+    b,
+    an: playerName(a),
+    bn: playerName(b),
+    ra: false,
+    rb: false,
+    status: 'ready',
+    deadline: Date.now() + READY_MS,
+    turns: 0,
+    score: [0, 0],
+    pieces: null,
+    shot: null,
+    resolving: false
+  };
+
+  M[id] = match;
+
+  if (a && b) {
+    const timer = setTimeout(() => {
+      if (match.status !== 'ready') return;
+      const winner = match.ra && !match.rb ? match.a :
+        match.rb && !match.ra ? match.b : null;
+      finishMatch(match, winner, true);
+      broadcast();
+    }, READY_MS + 50);
+    readyTimers.set(id, timer);
+  }
+
+  return match;
+}
+
+function progressTournament(roundNumber) {
+  if (!T || T.status !== 'playing' || T.round !== roundNumber) return;
+
+  const matchIds = T.rounds[roundNumber - 1] || [];
+  if (!matchIds.length) return;
+  if (!matchIds.every(id => M[id] && M[id].status === 'done')) return;
+
+  const winners = matchIds
+    .map(id => M[id].winner)
+    .filter(Boolean);
+
+  if (winners.length <= 1) {
+    T.status = 'complete';
+    T.champion = winners[0] || null;
+    T.completedAt = Date.now();
+    return;
+  }
+
+  createRound(winners, roundNumber + 1, false);
+}
+
+function createRound(entrants, roundNumber, openingRound) {
+  const pool = entrants.slice();
+  const roundMatchIds = [];
+
+  // Pad the opening round to a power-of-two bracket. Players in BYE slots
+  // advance automatically, so a 5-player tournament begins with one match.
+  const byeCount = openingRound
+    ? nextPowerOfTwo(pool.length) - pool.length
+    : pool.length % 2;
+
+  for (let i = 0; i < byeCount; i++) {
+    const playerId = pool.shift();
+    const bye = makeMatch(roundNumber, roundMatchIds.length, playerId, null);
+    bye.status = 'done';
+    bye.winner = playerId;
+    bye.bye = true;
+    bye.deadline = null;
+    roundMatchIds.push(bye.id);
+  }
+
+  while (pool.length >= 2) {
+    const a = pool.shift();
+    const b = pool.shift();
+    const match = makeMatch(roundNumber, roundMatchIds.length, a, b);
+    roundMatchIds.push(match.id);
+  }
+
+  if (pool.length) {
+    const bye = makeMatch(roundNumber, roundMatchIds.length, pool.shift(), null);
+    bye.status = 'done';
+    bye.winner = bye.a;
+    bye.bye = true;
+    bye.deadline = null;
+    roundMatchIds.push(bye.id);
+  }
+
+  T.round = roundNumber;
+  T.rounds[roundNumber - 1] = roundMatchIds;
+  T.updatedAt = Date.now();
+
+  // Handles a round made entirely of BYEs after forfeits.
+  progressTournament(roundNumber);
+}
+
+function finishMatch(match, winnerId, forfeit) {
+  if (!match || match.status === 'done') return;
+
+  clearReadyTimer(match);
+  match.status = 'done';
+  match.winner = winnerId || null;
+  match.resolving = false;
+  if (forfeit) match.forfeit = true;
+
+  progressTournament(match.round);
+}
+
+function beginMatch(match) {
+  if (!match || match.status !== 'ready') return;
+  clearReadyTimer(match);
+  match.status = 'playing';
+  match.turn = 0;
+  match.turns = 0;
+  match.score = [0, 0];
+  match.pieces = FB.ser(FB.mk(match.form));
+  match.shot = { n: 0 };
+  match.resolving = false;
+}
+
+function startTournament(ws) {
+  if (!ws.host) return send(ws, { t: 'm', text: 'Host access is required to start a tournament.' });
+  if (T && T.status === 'playing') {
+    return send(ws, { t: 'm', text: 'A tournament is already in progress.' });
+  }
+
+  const ids = Object.keys(players)
+    .filter(id => connected(players[id]))
+    .sort(() => Math.random() - 0.5);
+
+  if (ids.length < 2) {
+    return send(ws, { t: 'm', text: 'At least 2 connected players are required.' });
+  }
+
+  T = {
+    id: Date.now().toString(36) + '-' + (++matchSerial),
+    status: 'playing',
+    players: ids.map(id => ({ id, name: players[id].name })),
+    round: 1,
+    rounds: [],
+    champion: null,
+    startedAt: Date.now(),
+    updatedAt: Date.now()
+  };
+
+  createRound(ids, 1, true);
+  broadcast();
+}
+
+function shot(playerId, data) {
+  const match = activeMatch(playerId);
+  if (!match || match.status !== 'playing' || match.resolving) return;
+
+  const playerSide = match.a === playerId ? 0 : 1;
+  if (match.turn !== playerSide) return;
+
+  const pieceIndex = Number(data.i);
+  let vx = Number(data.vx);
+  let vy = Number(data.vy);
+
+  if (!Number.isInteger(pieceIndex) ||
+      pieceIndex < playerSide * 5 ||
+      pieceIndex >= playerSide * 5 + 5 ||
+      !Number.isFinite(vx) ||
+      !Number.isFinite(vy)) return;
+
+  const speed = Math.hypot(vx, vy);
+  if (speed > 15) {
+    vx *= 15 / speed;
+    vy *= 15 / speed;
+  }
+
+  const pieces = FB.de(match.pieces);
+  pieces[pieceIndex].vx = vx;
+  pieces[pieceIndex].vy = vy;
+
+  // Publish the shot before simulating its trajectory. The browser starts
+  // local prediction immediately; other clients receive this launch event
+  // rather than waiting for the whole physics calculation to finish.
+  match.resolving = true;
+  match.shot = {
+    n: (match.shot && match.shot.n || 0) + 1,
+    i: pieceIndex,
+    vx,
+    vy,
+    startPieces: match.pieces.slice(),
+    startedAt: Date.now()
+  };
+  broadcast();
+
+  let ticks = 0;
+  let goal = 0;
+
+  function simulateBatch() {
+    if (match.status !== 'playing' || !match.resolving) return;
+
+    for (let i = 0; i < 3 && ticks < MAX_TICKS && !goal; i++) {
+      goal = FB.step(pieces);
+      ticks++;
+    }
+
+    if (!goal && ticks < MAX_TICKS && FB.moving(pieces)) {
+      setTimeout(simulateBatch, SERVER_BATCH_MS);
+      return;
+    }
+
+    const score = match.score.slice();
+    let nextTurn = 1 - match.turn;
+
+    if (goal) {
+      score[goal - 1]++;
+      nextTurn = goal === 1 ? 1 : 0;
+      // A goal resets both sides to the match's starting formation.
+      const resetPieces = FB.mk(match.form);
+      match.pieces = FB.ser(resetPieces);
+    } else {
+      match.pieces = FB.ser(pieces);
+    }
+
+    match.score = score;
+    match.turn = nextTurn;
+    match.turns++;
+    match.resolving = false;
+
+    const lead = score[0] - score[1];
+    const hasWinner =
+      score[0] >= 3 ||
+      score[1] >= 3 ||
+      (match.turns >= 14 && lead !== 0);
+
+    if (hasWinner) {
+      finishMatch(match, lead > 0 ? match.a : match.b, false);
+    }
+
+    broadcast();
+  }
+
+  setTimeout(simulateBatch, 0);
+}
+
+function resetTournament() {
+  for (const match of Object.values(M)) {
+    clearReadyTimer(match);
+    if (match.status !== 'done') match.status = 'cancelled';
+    match.resolving = false;
+  }
+  M = {};
+  T = null;
+}
+
+wss.on('connection', ws => {
+  ws.on('message', raw => {
+    let data;
+    try {
+      data = JSON.parse(raw);
+    } catch (error) {
+      return;
+    }
+
+    if (data.t === 'join' && typeof data.id === 'string' && typeof data.name === 'string') {
+      ws.id = data.id.replace(/[^\w-]/g, '').slice(0, 24);
+      if (!ws.id) return;
+
+      const previous = players[ws.id];
+      if (previous && previous.ws && previous.ws !== ws) {
+        try { previous.ws.close(); } catch (error) {}
+      }
+
+      players[ws.id] = {
+        name: data.name.trim().slice(0, 16) || 'Player',
+        ws
+      };
+      return broadcast();
+    }
+
+    if (data.t === 'ping') return;
+    if (!ws.id) return;
+
+    if (data.t === 'host') {
+      ws.host = data.pw === PW;
+      return send(ws, { t: 'host', ok: ws.host });
+    }
+
+    if (data.t === 'start') {
+      const match = activeMatch(ws.id);
+      if (match && match.status === 'ready') {
+        if (match.a === ws.id) match.ra = true;
+        if (match.b === ws.id) match.rb = true;
+        if (match.ra && match.rb) beginMatch(match);
+      }
+    } else if (data.t === 'shot') {
+      shot(ws.id, data);
+    } else if (ws.host && (data.t === 'tournamentStart' || data.t === 'next')) {
+      startTournament(ws);
+      return;
+    } else if (ws.host && data.t === 'reset') {
+      resetTournament();
+    }
+
+    broadcast();
+  });
+
+  ws.on('close', () => {
+    const player = players[ws.id];
+    if (player && player.ws === ws) {
+      player.ws = null;
+      broadcast();
+    }
+  });
+});
+
+srv.listen(PORT, () => console.log('Football server on port ' + PORT));
