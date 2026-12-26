@@ -11,7 +11,9 @@
   const BALL_INDEX = 10;
   const BALL_RADIUS = 11;
   const DISC_RADIUS = 22;
-  const POST_RADIUS = 4;
+  const POST_RADIUS = 5;
+  const GOALPOST_BALL_RESTITUTION = 0.72;
+  const GOALPOST_DISC_RESTITUTION = 0.54;
 
   // Velocities are pixels per 1/180-second physics tick.
   // The ball has lower rolling resistance than the heavier player discs.
@@ -52,11 +54,13 @@
   const radiusOf = p => Math.max(1, finite(p.r, DISC_RADIUS));
   const inertiaOf = p => 0.5 * massOf(p) * radiusOf(p) * radiusOf(p);
 
-  function makePiece(x, y, i) {
+  function makePiece(x, y, i, homeX = x, homeY = y) {
     const ball = i === BALL_INDEX;
     return {
       x: finite(x),
       y: finite(y),
+      homeX: finite(homeX, x),
+      homeY: finite(homeY, y),
       vx: 0,
       vy: 0,
       angle: 0,
@@ -75,7 +79,7 @@
       ...formation.map(([x, y]) => [W - x, H - y]),
       [W / 2, H / 2]
     ];
-    return positions.map(([x, y], i) => makePiece(x, y, i));
+    return positions.map(([x, y], i) => makePiece(x, y, i, x, y));
   }
 
   // Keep the existing network format so old clients and server messages remain compatible.
@@ -86,11 +90,14 @@
     ]);
   }
 
-  function de(values) {
-    return Array.from({ length: 11 }, (_, i) => {
-      const x = values && values.length > i * 2 ? finite(Number(values[i * 2])) : W / 2;
-      const y = values && values.length > i * 2 + 1 ? finite(Number(values[i * 2 + 1])) : H / 2;
-      return makePiece(x, y, i);
+  function de(values, formIndex = 0) {
+    const formation = mk(formIndex);
+    return formation.map((piece, i) => {
+      const x = values && values.length > i * 2 ? finite(Number(values[i * 2])) : piece.homeX;
+      const y = values && values.length > i * 2 + 1 ? finite(Number(values[i * 2 + 1])) : piece.homeY;
+      piece.x = x;
+      piece.y = y;
+      return piece;
     });
   }
 
@@ -147,6 +154,16 @@
     p.omega -= jt * r / inertia;
   }
 
+  function returnPlayerToHome(p) {
+    // This one disc returns on its own; the other ten pieces are untouched.
+    p.x = finite(p.homeX, W / 2);
+    p.y = finite(p.homeY, H / 2);
+    p.vx = 0;
+    p.vy = 0;
+    p.angle = 0;
+    p.omega = 0;
+  }
+
   function containInField(p) {
     const r = radiusOf(p);
     const ball = isBall(p);
@@ -160,12 +177,24 @@
       reflectFromNormal(p, -1, 0, wallRestitution);
     }
 
-    // Only the ball may cross the end line through the open goal mouth.
-    const inGoalLane = ball && p.x > GW[0] + POST_RADIUS && p.x < GW[1] - POST_RADIUS;
-    if (!inGoalLane && p.y < r) {
+    // A full-size circle must fit between both posts before it can enter.
+    const inGoalLane =
+      p.x > GW[0] + r + POST_RADIUS &&
+      p.x < GW[1] - r - POST_RADIUS;
+
+    if (inGoalLane && !ball) {
+      // Once the disc centre passes the goal line, more than half its
+      // circular area is inside the goal. Return only this disc to formation.
+      if (p.y < -0.001 || p.y > H + 0.001) returnPlayerToHome(p);
+      return;
+    }
+
+    if (inGoalLane && ball) return;
+
+    if (p.y < r) {
       p.y = r;
       reflectFromNormal(p, 0, 1, wallRestitution);
-    } else if (!inGoalLane && p.y > H - r) {
+    } else if (p.y > H - r) {
       p.y = H - r;
       reflectFromNormal(p, 0, -1, wallRestitution);
     }
@@ -192,11 +221,16 @@
     const overlap = minDist - d;
     ball.x += nx * overlap;
     ball.y += ny * overlap;
-    reflectFromNormal(ball, nx, ny, 0.60, WALL_FRICTION);
+    const restitution = isBall(ball)
+      ? GOALPOST_BALL_RESTITUTION
+      : GOALPOST_DISC_RESTITUTION;
+    const friction = isBall(ball) ? 0.18 : 0.28;
+    reflectFromNormal(ball, nx, ny, restitution, friction);
   }
 
   function collideGoalPosts(p) {
-    if (!isBall(p)) return;
+    // The posts are fixed circular obstacles. Both balls and player discs
+    // use the same mass/inertia-aware contact impulse response.
     resolveStaticPost(p, GW[0], 0);
     resolveStaticPost(p, GW[1], 0);
     resolveStaticPost(p, GW[0], H);
