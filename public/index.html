@@ -44,7 +44,7 @@ table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:4px 2px}
 </div>
 <script src="shared.js"></script>
 <script>
-const {W,H,FORMS,mk,de,moving,step}=FB;
+const {W,H,GW,FORMS,mk,de,moving,step}=FB;
 const CW=360,CH=700,GD=30;
 const $=id=>document.getElementById(id),esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let ws,uid,name='',PL=[],M={},T=null,round=0,off=0,hostOK=false,cur=null,P=null,V=null,seen=-1,busy=false,drag=null,anim=null,glideA=null,goalUntil=0,fl=false,last=0;
