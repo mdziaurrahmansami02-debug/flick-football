@@ -11,7 +11,9 @@
   const BALL_INDEX = 10;
   const BALL_RADIUS = 11;
   const DISC_RADIUS = 22;
-  const POST_RADIUS = 4;
+  const POST_RADIUS = 5;
+  const GOALPOST_BALL_RESTITUTION = 0.72;
+  const GOALPOST_DISC_RESTITUTION = 0.54;
 
   // Velocities are pixels per 1/180-second physics tick.
   // The ball has lower rolling resistance than the heavier player discs.
@@ -219,7 +221,11 @@
     const overlap = minDist - d;
     ball.x += nx * overlap;
     ball.y += ny * overlap;
-    reflectFromNormal(ball, nx, ny, 0.60, WALL_FRICTION);
+    const restitution = isBall(ball)
+      ? GOALPOST_BALL_RESTITUTION
+      : GOALPOST_DISC_RESTITUTION;
+    const friction = isBall(ball) ? 0.18 : 0.28;
+    reflectFromNormal(ball, nx, ny, restitution, friction);
   }
 
   function collideGoalPosts(p) {
