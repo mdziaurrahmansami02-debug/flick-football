@@ -145,8 +145,19 @@ function field(){
  drawGoal(GD+H+2);
 
  ctx.strokeStyle='rgba(255,255,255,.97)';ctx.lineWidth=3;
- ctx.strokeRect(inset,GD+inset,CW-inset*2,fieldH);
- ctx.beginPath();ctx.moveTo(inset,GD+H/2);ctx.lineTo(CW-inset,GD+H/2);ctx.stroke();
+ const left=inset,right=CW-inset,top=GD+inset,bottom=GD+H-inset;
+ // Keep a clear opening for the goals instead of drawing a white line across them.
+ ctx.beginPath();
+ ctx.moveTo(left,top);ctx.lineTo(GW[0],top);
+ ctx.moveTo(GW[1],top);ctx.lineTo(right,top);
+ ctx.moveTo(left,bottom);ctx.lineTo(GW[0],bottom);
+ ctx.moveTo(GW[1],bottom);ctx.lineTo(right,bottom);
+ ctx.moveTo(left,top);ctx.lineTo(left,bottom);
+ ctx.moveTo(right,top);ctx.lineTo(right,bottom);
+ ctx.stroke();
+ ctx.fillStyle='#fff';
+ [[GW[0]-2,top-3],[GW[1]-1,top-3],[GW[0]-2,bottom-3],[GW[1]-1,bottom-3]].forEach(([x,y])=>ctx.fillRect(x,y,3,6));
+ ctx.beginPath();ctx.moveTo(left,GD+H/2);ctx.lineTo(right,GD+H/2);ctx.stroke();
 
  // Center circle, spot and halfway-line markings.
  ctx.beginPath();ctx.arc(CW/2,GD+H/2,61,0,Math.PI*2);ctx.stroke();
