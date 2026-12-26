@@ -118,17 +118,67 @@ function ball(x,y,angle=0){
  ctx.beginPath();ctx.arc(0,0,r*.19,0,Math.PI*2);ctx.fill();
  ctx.restore();
 }
-function drawGoal(y){
- const x=115,w=130;
- ctx.fillStyle='#64b8d0';ctx.fillRect(x,y,w,GD-2);
- ctx.strokeStyle='#eaf7fa';ctx.lineWidth=2.5;ctx.strokeRect(x,y,w,GD-2);
- ctx.strokeStyle='rgba(255,255,255,.40)';ctx.lineWidth=1;
- for(let k=1;k<5;k++){
-  const xx=x+w*k/5;ctx.beginPath();ctx.moveTo(xx,y);ctx.lineTo(xx,y+GD-2);ctx.stroke();
+function drawGoal(frontY,direction){
+ const x1=GW[0],x2=GW[1],backY=frontY+direction*(GD-2);
+ const top=Math.min(frontY,backY),depth=Math.abs(backY-frontY),w=x2-x1;
+
+ // Recessed goal area and taut netting, viewed from directly overhead.
+ ctx.fillStyle='rgba(18,42,54,.74)';
+ ctx.fillRect(x1,top,w,depth);
+ const netGrad=ctx.createLinearGradient(x1,top,x2,top+depth);
+ netGrad.addColorStop(0,'rgba(220,241,248,.14)');
+ netGrad.addColorStop(.5,'rgba(220,241,248,.34)');
+ netGrad.addColorStop(1,'rgba(220,241,248,.14)');
+ ctx.fillStyle=netGrad;ctx.fillRect(x1+3,top+2,w-6,depth-4);
+
+ // Net mesh.
+ ctx.save();
+ ctx.beginPath();ctx.rect(x1+2,top+1,w-4,depth-2);ctx.clip();
+ ctx.strokeStyle='rgba(235,248,252,.48)';ctx.lineWidth=.75;
+ for(let k=1;k<9;k++){
+  const xx=x1+w*k/9;
+  ctx.beginPath();ctx.moveTo(xx,frontY);ctx.lineTo(xx,backY);ctx.stroke();
  }
- for(let k=1;k<3;k++){
-  const yy=y+(GD-2)*k/3;ctx.beginPath();ctx.moveTo(x,yy);ctx.lineTo(x+w,yy);ctx.stroke();
+ for(let k=1;k<4;k++){
+  const yy=frontY+(backY-frontY)*k/4;
+  ctx.beginPath();ctx.moveTo(x1,yy);ctx.lineTo(x2,yy);ctx.stroke();
  }
+ // Diagonal strands make the net read as a real mesh rather than a flat box.
+ ctx.strokeStyle='rgba(235,248,252,.24)';
+ for(let k=-2;k<12;k++){
+  const xx=x1+w*k/9;
+  ctx.beginPath();ctx.moveTo(xx,frontY);ctx.lineTo(xx+depth,backY);ctx.stroke();
+  ctx.beginPath();ctx.moveTo(xx,backY);ctx.lineTo(xx+depth,frontY);ctx.stroke();
+ }
+ ctx.restore();
+
+ // Steel goal frame: side rails and rear crossbar, with dark bevel and bright cap.
+ const framePath=()=>{
+  ctx.beginPath();
+  ctx.moveTo(x1,frontY);ctx.lineTo(x1,backY);
+  ctx.moveTo(x2,frontY);ctx.lineTo(x2,backY);
+  ctx.moveTo(x1,backY);ctx.lineTo(x2,backY);
+ };
+ ctx.lineCap='round';ctx.lineJoin='round';
+ ctx.strokeStyle='rgba(9,20,28,.78)';ctx.lineWidth=10;framePath();ctx.stroke();
+ ctx.strokeStyle='#aebbc4';ctx.lineWidth=7;framePath();ctx.stroke();
+ ctx.strokeStyle='#f8fcff';ctx.lineWidth=2;framePath();ctx.stroke();
+
+ // Front upright posts are circular in a top-down view.
+ function post(x,y){
+  ctx.fillStyle='rgba(0,0,0,.42)';
+  ctx.beginPath();ctx.arc(x+1.5,y+2,7,0,Math.PI*2);ctx.fill();
+  const g=ctx.createRadialGradient(x-2,y-2,1,x,y,7);
+  g.addColorStop(0,'#fff');g.addColorStop(.42,'#dce5eb');g.addColorStop(.78,'#788993');g.addColorStop(1,'#263640');
+  ctx.fillStyle=g;ctx.beginPath();ctx.arc(x,y,6,0,Math.PI*2);ctx.fill();
+  ctx.strokeStyle='#23333d';ctx.lineWidth=1.2;ctx.stroke();
+  ctx.fillStyle='rgba(255,255,255,.9)';
+  ctx.beginPath();ctx.arc(x-1.8,y-1.8,1.5,0,Math.PI*2);ctx.fill();
+ }
+ post(x1,frontY);post(x2,frontY);
+
+ // Rear corners indicate the back edge of the goal frame.
+ post(x1,backY);post(x2,backY);
 }
 function field(){
  ctx.fillStyle='#59b3cf';ctx.fillRect(0,0,CW,CH);
@@ -141,8 +191,8 @@ function field(){
  }
 
  // Goals sit outside the end lines; the whole playing surface stays rectangular.
- drawGoal(2);
- drawGoal(GD+H+2);
+ drawGoal(GD,-1);
+ drawGoal(GD+H,1);
 
  ctx.strokeStyle='rgba(255,255,255,.97)';ctx.lineWidth=3;
  const left=inset,right=CW-inset,top=GD+inset,bottom=GD+H-inset;
@@ -259,7 +309,7 @@ function afterShot(goal,finalPieces){
   const reset=mk(m?m.form:0);
   glide(reset,450,()=>{
    const latest=cur&&M[cur];
-   P=latest&&!latest.resolving&&latest.pieces?de(latest.pieces):reset;
+   P=latest&&!latest.resolving&&latest.pieces?de(latest.pieces,latest.form):reset;
    sync();
   });
  }else{
@@ -280,10 +330,10 @@ function sync(){
  if(m&&m.shot){
   if(!P){
    if(m.resolving&&m.shot.startPieces){
-    P=de(m.shot.startPieces);
+    P=de(m.shot.startPieces,m.form);
     seen=m.shot.n-1;
    }else{
-    P=de(m.pieces);
+    P=de(m.pieces,m.form);
     seen=m.shot.n;
    }
   }
@@ -291,7 +341,7 @@ function sync(){
    seen=m.shot.n;
    play(P,m.shot,afterShot);
   }else if(!m.resolving&&!busy&&m.pieces){
-   P=de(m.pieces);
+   P=de(m.pieces,m.form);
   }
  }else if(m&&m.status==='ready'){
   P=mk(m.form);

@@ -243,7 +243,7 @@ function shot(playerId, data) {
     vy *= 15 / speed;
   }
 
-  const pieces = FB.de(match.pieces);
+  const pieces = FB.de(match.pieces, match.form);
   pieces[pieceIndex].vx = vx;
   pieces[pieceIndex].vy = vy;
 
