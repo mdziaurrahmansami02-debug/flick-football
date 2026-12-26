@@ -1,7 +1,6 @@
 /*
- * Flick Football Tournament - shared deterministic physics engine
- * Keep this file beside the HTML file and use the same file on the game server.
- * Public FB API and serialized piece format are unchanged for compatibility.
+ * Flick Football - deterministic overhead-play physics.
+ * The same fixed-step engine runs on the server and in each browser.
  */
 (function (g) {
   'use strict';
@@ -14,25 +13,29 @@
   const DISC_RADIUS = 22;
   const POST_RADIUS = 4;
 
-  // Velocities are measured in pixels per physics tick (the client runs 180 ticks/s).
-  // The ball rolls farther than a token, while tokens lose speed more quickly.
-  const BALL_DRAG = 0.982;
-  const DISC_DRAG = 0.966;
+  // Velocities are pixels per 1/180-second physics tick.
+  // The ball has lower rolling resistance than the heavier player discs.
+  const BALL_DRAG = 0.990;
+  const DISC_DRAG = 0.985;
+  const BALL_SPIN_DRAG = 0.92;
+  const DISC_SPIN_DRAG = 0.94;
   const STOP_SPEED = 0.035;
-  const MAX_BALL_SPEED = 22;
-  const MAX_DISC_SPEED = 16;
+  const STOP_SPIN = 0.003;
+  const MAX_BALL_SPEED = 9;
+  const MAX_DISC_SPEED = 7;
 
-  // Softer, controlled impacts prevent the game from feeling like pinball.
-  const DISC_RESTITUTION = 0.82;
-  const BALL_RESTITUTION = 0.78;
-  const WALL_DISC_RESTITUTION = 0.74;
-  const WALL_BALL_RESTITUTION = 0.80;
-  const CONTACT_FRICTION = 0.10;
-  const WALL_TANGENT_FRICTION = 0.985;
-  const POSITION_SLOP = 0.04;
-  const POSITION_CORRECTION = 0.82;
-  const COLLISION_PASSES = 3;
-  const MOTION_SUBSTEPS = 3;
+  // Impacts lose energy instead of behaving like hard pinball rebounds.
+  const DISC_RESTITUTION = 0.58;
+  const BALL_RESTITUTION = 0.66;
+  const WALL_DISC_RESTITUTION = 0.54;
+  const WALL_BALL_RESTITUTION = 0.62;
+  const CONTACT_FRICTION = 0.24;
+  const WALL_FRICTION = 0.30;
+  const WALL_TANGENT_FRICTION = 0.96;
+  const POSITION_SLOP = 0.035;
+  const POSITION_CORRECTION = 0.78;
+  const COLLISION_PASSES = 4;
+  const MOTION_SUBSTEPS = 4;
 
   const FORMS = [
     ['2-3', [[130, 590], [230, 590], [90, 450], [180, 410], [270, 450]]],
@@ -47,6 +50,7 @@
   const massOf = p => Math.max(0.01, finite(p.m, 1));
   const invMassOf = p => 1 / massOf(p);
   const radiusOf = p => Math.max(1, finite(p.r, DISC_RADIUS));
+  const inertiaOf = p => 0.5 * massOf(p) * radiusOf(p) * radiusOf(p);
 
   function makePiece(x, y, i) {
     const ball = i === BALL_INDEX;
@@ -55,8 +59,10 @@
       y: finite(y),
       vx: 0,
       vy: 0,
+      angle: 0,
+      omega: 0,
       r: ball ? BALL_RADIUS : DISC_RADIUS,
-      m: ball ? 0.62 : 1
+      m: ball ? 0.42 : 1
     };
   }
 
@@ -72,7 +78,7 @@
     return positions.map(([x, y], i) => makePiece(x, y, i));
   }
 
-  // The network protocol serializes only positions; retain its original 22-number layout.
+  // Keep the existing network format so old clients and server messages remain compatible.
   function ser(pieces) {
     return pieces.flatMap(p => [
       Number(finite(p.x).toFixed(2)),
@@ -94,7 +100,9 @@
 
   function moving(pieces) {
     const threshold2 = STOP_SPEED * STOP_SPEED;
-    return pieces.some(p => speedSquared(p) > threshold2);
+    return pieces.some(p =>
+      speedSquared(p) > threshold2 || Math.abs(finite(p.omega)) > STOP_SPIN
+    );
   }
 
   function limitSpeed(p) {
@@ -105,21 +113,38 @@
       p.vx *= k;
       p.vy *= k;
     }
+    p.omega = clamp(finite(p.omega), -0.45, 0.45);
   }
 
-  function reflectFromNormal(p, nx, ny, restitution, tangentFriction = WALL_TANGENT_FRICTION) {
+  function applyImpulse(p, ix, iy) {
+    const invMass = invMassOf(p);
+    p.vx += ix * invMass;
+    p.vy += iy * invMass;
+  }
+
+  function reflectFromNormal(p, nx, ny, restitution, friction = WALL_FRICTION) {
     const vn = p.vx * nx + p.vy * ny;
-    if (vn < 0) {
-      // Remove the inward normal velocity, then apply the rebound.
-      p.vx -= (1 + restitution) * vn * nx;
-      p.vy -= (1 + restitution) * vn * ny;
-      const tx = -ny;
-      const ty = nx;
-      const vt = p.vx * tx + p.vy * ty;
-      const targetVt = vt * tangentFriction;
-      p.vx += (targetVt - vt) * tx;
-      p.vy += (targetVt - vt) * ty;
-    }
+    if (vn >= 0) return;
+
+    const invMass = invMassOf(p);
+    const normalImpulse = -(1 + restitution) * vn / invMass;
+
+    // Normal impact.
+    applyImpulse(p, (1 + restitution) * -vn * nx * massOf(p),
+                    (1 + restitution) * -vn * ny * massOf(p));
+
+    // Tangential friction couples sliding motion to the token/ball's rotation.
+    const tx = -ny;
+    const ty = nx;
+    const r = radiusOf(p);
+    const inertia = inertiaOf(p);
+    const tangentSpeed = p.vx * tx + p.vy * ty - finite(p.omega) * r;
+    const tangentMass = invMass + (r * r) / inertia;
+    let jt = -tangentSpeed / tangentMass;
+    jt = clamp(jt, -normalImpulse * friction, normalImpulse * friction);
+
+    applyImpulse(p, jt * tx, jt * ty);
+    p.omega -= jt * r / inertia;
   }
 
   function containInField(p) {
@@ -135,8 +160,7 @@
       reflectFromNormal(p, -1, 0, wallRestitution);
     }
 
-    // Only the ball can pass through the two goal mouths. The posts themselves
-    // are handled as circular obstacles below.
+    // Only the ball may cross the end line through the open goal mouth.
     const inGoalLane = ball && p.x > GW[0] + POST_RADIUS && p.x < GW[1] - POST_RADIUS;
     if (!inGoalLane && p.y < r) {
       p.y = r;
@@ -168,7 +192,7 @@
     const overlap = minDist - d;
     ball.x += nx * overlap;
     ball.y += ny * overlap;
-    reflectFromNormal(ball, nx, ny, 0.76, 0.97);
+    reflectFromNormal(ball, nx, ny, 0.60, WALL_FRICTION);
   }
 
   function collideGoalPosts(p) {
@@ -188,7 +212,6 @@
 
     let d, nx, ny;
     if (d2 < 1e-10) {
-      // Deterministic fallback for perfectly coincident centers.
       d = 0;
       const flip = ((ia * 17 + ib * 31) & 1) ? 1 : -1;
       nx = flip;
@@ -204,7 +227,7 @@
     const invSum = invA + invB;
     if (invSum <= 0) return;
 
-    // Positional correction removes overlap without injecting extra velocity.
+    // Separate overlapping circles without creating extra kinetic energy.
     const penetration = Math.max(0, minDist - d - POSITION_SLOP);
     if (penetration > 0) {
       const correction = penetration * POSITION_CORRECTION / invSum;
@@ -214,53 +237,72 @@
       b.y += ny * correction * invB;
     }
 
-    // Normal impulse: restitution is lower for ball/token contact than for token/token.
+    const tx = -ny;
+    const ty = nx;
     const rvx = b.vx - a.vx;
     const rvy = b.vy - a.vy;
     const normalVelocity = rvx * nx + rvy * ny;
     if (normalVelocity >= 0) return;
 
+    // The normal impulse transfers momentum according to each piece's mass.
     const restitution = (isBall(a) || isBall(b))
       ? BALL_RESTITUTION : DISC_RESTITUTION;
-    const impulse = -(1 + restitution) * normalVelocity / invSum;
-    const ix = impulse * nx;
-    const iy = impulse * ny;
+    const normalImpulse = -(1 + restitution) * normalVelocity / invSum;
+    const ix = normalImpulse * nx;
+    const iy = normalImpulse * ny;
+
     a.vx -= ix * invA;
     a.vy -= iy * invA;
     b.vx += ix * invB;
     b.vy += iy * invB;
 
-    // A small tangential impulse prevents perfectly frictionless, pinball-like hits.
-    const tx = -ny;
-    const ty = nx;
-    const tangentVelocity = (b.vx - a.vx) * tx + (b.vy - a.vy) * ty;
-    let tangentImpulse = -tangentVelocity / invSum;
-    const maxTangentImpulse = impulse * CONTACT_FRICTION;
-    tangentImpulse = clamp(tangentImpulse, -maxTangentImpulse, maxTangentImpulse);
+    // Coulomb-limited tangential impulse. This also transfers spin at contact.
+    const ra = radiusOf(a);
+    const rb = radiusOf(b);
+    const iaMoment = inertiaOf(a);
+    const ibMoment = inertiaOf(b);
+    const tangentVelocity =
+      (b.vx - a.vx) * tx +
+      (b.vy - a.vy) * ty -
+      finite(a.omega) * ra -
+      finite(b.omega) * rb;
+    const tangentMass =
+      invA + invB +
+      (ra * ra) / iaMoment +
+      (rb * rb) / ibMoment;
+
+    let tangentImpulse = -tangentVelocity / tangentMass;
+    const friction = (isBall(a) || isBall(b)) ? CONTACT_FRICTION : CONTACT_FRICTION * 0.75;
+    tangentImpulse = clamp(
+      tangentImpulse,
+      -normalImpulse * friction,
+      normalImpulse * friction
+    );
+
     const tix = tangentImpulse * tx;
     const tiy = tangentImpulse * ty;
     a.vx -= tix * invA;
     a.vy -= tiy * invA;
     b.vx += tix * invB;
     b.vy += tiy * invB;
+    a.omega -= tangentImpulse * ra / iaMoment;
+    b.omega -= tangentImpulse * rb / ibMoment;
   }
 
   function applyRollingResistance(p) {
-    let speed = Math.sqrt(speedSquared(p));
+    const speed = Math.sqrt(speedSquared(p));
     if (speed <= STOP_SPEED) {
       p.vx = 0;
       p.vy = 0;
-      return;
+    } else {
+      const drag = isBall(p) ? BALL_DRAG : DISC_DRAG;
+      p.vx *= drag;
+      p.vy *= drag;
     }
 
-    const drag = isBall(p) ? BALL_DRAG : DISC_DRAG;
-    p.vx *= drag;
-    p.vy *= drag;
-    speed = Math.sqrt(speedSquared(p));
-    if (speed <= STOP_SPEED) {
-      p.vx = 0;
-      p.vy = 0;
-    }
+    const spinDrag = isBall(p) ? BALL_SPIN_DRAG : DISC_SPIN_DRAG;
+    p.omega = finite(p.omega) * spinDrag;
+    if (Math.abs(p.omega) <= STOP_SPIN) p.omega = 0;
   }
 
   function goalScored(ball) {
@@ -269,7 +311,7 @@
     const betweenPosts = ball.x > clearX && ball.x < clearRight;
     if (!betweenPosts) return 0;
 
-    // Require the whole ball to cross the end line before awarding a goal.
+    // Award a goal only after the whole ball has crossed the end line.
     if (ball.y < -BALL_RADIUS) return 1;
     if (ball.y > H + BALL_RADIUS) return 2;
     return 0;
@@ -283,22 +325,22 @@
       p.y = finite(p.y, H / 2);
       p.vx = finite(p.vx);
       p.vy = finite(p.vy);
+      p.angle = finite(p.angle);
+      p.omega = finite(p.omega);
       limitSpeed(p);
     }
 
-    // Split each 1/180-second tick into smaller motion slices. This greatly
-    // reduces fast-piece tunnelling through the ball or another token.
+    // Four smaller moves per fixed physics tick reduce tunnelling during hits.
     for (let slice = 0; slice < MOTION_SUBSTEPS; slice++) {
       for (const p of pieces) {
         p.x += p.vx / MOTION_SUBSTEPS;
         p.y += p.vy / MOTION_SUBSTEPS;
+        p.angle += p.omega / MOTION_SUBSTEPS;
         containInField(p);
         collideGoalPosts(p);
         containInField(p);
       }
 
-      // Multiple light passes settle crowded groups more reliably than a single
-      // pair sweep, especially when three or more pieces meet at once.
       for (let pass = 0; pass < COLLISION_PASSES; pass++) {
         for (let i = 0; i < pieces.length; i++) {
           for (let j = i + 1; j < pieces.length; j++) {
